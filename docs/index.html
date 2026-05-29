@@ -155,7 +155,7 @@
 
       .segmented {
         display: inline-grid;
-        grid-template-columns: repeat(4, minmax(0, 1fr));
+        grid-template-columns: repeat(5, minmax(0, 1fr));
         width: 100%;
         padding: 5px;
         border: 2px solid rgba(36, 80, 90, 0.22);
@@ -505,6 +505,45 @@
         margin-top: 5px;
       }
 
+      .repair-upload {
+        flex: 0 0 auto;
+        display: grid;
+        gap: 7px;
+        margin-top: 8px;
+        padding: 8px;
+        border: 1px solid rgba(36, 80, 90, 0.28);
+        border-radius: var(--radius);
+        background: #f4fafb;
+      }
+
+      .repair-upload[hidden] {
+        display: none;
+      }
+
+      .repair-upload-head {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: baseline;
+        justify-content: space-between;
+        gap: 6px;
+      }
+
+      .repair-upload-head strong {
+        color: var(--accent-strong);
+        font-size: 0.92rem;
+      }
+
+      .repair-upload-head span {
+        color: var(--muted);
+        font-size: 0.82rem;
+      }
+
+      .repair-actions {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 6px;
+      }
+
       .summary {
         display: grid;
         grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -708,11 +747,13 @@
         }
 
         .segmented {
+          grid-template-columns: 1fr;
           margin-bottom: 10px;
         }
 
         .actions,
-        .input-actions {
+        .input-actions,
+        .repair-actions {
           display: grid;
           grid-template-columns: 1fr;
         }
@@ -807,6 +848,7 @@
               <p class="session-warning">这段 JSON 包含 accessToken 和 sessionToken，等同敏感登录凭证，不要发给别人。</p>
             </div>
             <input class="hidden" id="file-input" type="file" accept=".json,application/json" multiple />
+            <input class="hidden" id="repair-file-input" type="file" accept=".json,application/json" multiple />
             <div class="input-actions">
               <button class="button button-secondary" id="pick-files" type="button">上传json文件</button>
               <button class="button button-secondary" id="load-example" type="button">展示示例结构</button>
@@ -817,6 +859,17 @@
               spellcheck="false"
               placeholder='{"user":{"email":"mark@example.com"},"expires":"2026-08-06T14:29:36.155Z","account":{"id":"...","planType":"plus"},"accessToken":"...","sessionToken":"..."}'
             ></textarea>
+            <div class="repair-upload" id="repair-upload" hidden>
+              <div class="repair-upload-head">
+                <strong>二验json修正文件</strong>
+                <span>保留 refresh_token，只替换 access_token</span>
+              </div>
+              <div class="repair-actions">
+                <button class="button button-secondary" id="pick-repair-files" type="button">上传带refresh_token的json</button>
+                <button class="button button-ghost" id="clear-repair-files" type="button">清空修正文件</button>
+              </div>
+              <div class="status-line" id="repair-status">等待上传带 refresh_token 的 JSON。</div>
+            </div>
             <div class="status-line" id="input-status">等待输入。</div>
           </div>
         </section>
@@ -828,6 +881,7 @@
               <button type="button" data-format="cpa" aria-pressed="false">CPA</button>
               <button type="button" data-format="cockpit" aria-pressed="false">Cockpit</button>
               <button type="button" data-format="9router" aria-pressed="false">9router</button>
+              <button type="button" data-format="second-verify" aria-pressed="false">二验json修正</button>
             </div>
           </section>
 
@@ -899,6 +953,7 @@
           cpa: "CPA",
           cockpit: "Cockpit",
           "9router": "9router",
+          "second-verify": "二验json修正",
         };
 
         const state = {
@@ -906,12 +961,17 @@
           sessions: [],
           converted: [],
           skipped: [],
+          visibleSkipped: [],
+          repairDocuments: [],
+          repairSkipped: [],
+          repairStats: { targets: 0, replaced: 0 },
           outputText: "",
         };
 
         const elements = {
           accountBody: document.querySelector("#account-body"),
           clearInput: document.querySelector("#clear-input"),
+          clearRepairFiles: document.querySelector("#clear-repair-files"),
           copyOutput: document.querySelector("#copy-output"),
           cpaNotice: document.querySelector("#cpa-notice"),
           downloadOutput: document.querySelector("#download-output"),
@@ -925,6 +985,10 @@
           outputStatus: document.querySelector("#output-status"),
           outputSubtitle: document.querySelector("#output-subtitle"),
           pickFiles: document.querySelector("#pick-files"),
+          pickRepairFiles: document.querySelector("#pick-repair-files"),
+          repairFileInput: document.querySelector("#repair-file-input"),
+          repairStatus: document.querySelector("#repair-status"),
+          repairUpload: document.querySelector("#repair-upload"),
           statCount: document.querySelector("#stat-count"),
           statErrors: document.querySelector("#stat-errors"),
           statFormat: document.querySelector("#stat-format"),
@@ -956,6 +1020,18 @@
             }
           }
           return undefined;
+        }
+
+        function hasOwn(value, key) {
+          return isPlainObject(value) && Object.prototype.hasOwnProperty.call(value, key);
+        }
+
+        function cloneJson(value) {
+          return JSON.parse(JSON.stringify(value));
+        }
+
+        function normalizeIdentity(value) {
+          return typeof value === "string" ? value.trim().toLowerCase() : "";
         }
 
         function escapeHtml(value) {
@@ -1281,6 +1357,97 @@
           return found;
         }
 
+        function getJsonIdentity(record) {
+          if (!isPlainObject(record)) {
+            return {};
+          }
+
+          return {
+            email: firstNonEmpty(
+              record.user?.email,
+              record.email,
+              record.credentials?.email,
+              record.providerSpecificData?.email,
+            ),
+            accountId: firstNonEmpty(
+              record.account?.id,
+              record.account_id,
+              record.chatgpt_account_id,
+              record.chatgptAccountId,
+              record.providerSpecificData?.chatgptAccountId,
+              record.providerSpecificData?.chatgpt_account_id,
+              record.credentials?.chatgpt_account_id,
+              record.provider === "codex" ? record.id : undefined,
+            ),
+          };
+        }
+
+        function hasRefreshToken(value) {
+          return Boolean(firstNonEmpty(value?.refreshToken, value?.refresh_token));
+        }
+
+        function hasReplaceableAccessToken(value) {
+          return hasOwn(value, "access_token") || hasOwn(value, "accessToken");
+        }
+
+        function replaceAccessToken(value, accessToken) {
+          if (hasOwn(value, "access_token")) {
+            value.access_token = accessToken;
+            return true;
+          }
+
+          if (hasOwn(value, "accessToken")) {
+            value.accessToken = accessToken;
+            return true;
+          }
+
+          return false;
+        }
+
+        function collectRefreshAccessTargets(value, sourceName = "uploaded-json") {
+          const found = [];
+          const visited = new WeakSet();
+
+          function visit(item, path, inheritedIdentity = {}) {
+            if (!isPlainObject(item) && !Array.isArray(item)) {
+              return;
+            }
+
+            if (isPlainObject(item)) {
+              if (visited.has(item)) {
+                return;
+              }
+              visited.add(item);
+
+              const localIdentity = getJsonIdentity(item);
+              const identity = {
+                email: firstNonEmpty(localIdentity.email, inheritedIdentity.email),
+                accountId: firstNonEmpty(localIdentity.accountId, inheritedIdentity.accountId),
+              };
+
+              if (hasRefreshToken(item) && hasReplaceableAccessToken(item)) {
+                found.push({
+                  value: item,
+                  sourceName,
+                  path,
+                  email: identity.email,
+                  accountId: identity.accountId,
+                });
+              }
+
+              Object.entries(item).forEach(([key, child]) => {
+                visit(child, `${path}.${key}`, identity);
+              });
+              return;
+            }
+
+            item.forEach((child, index) => visit(child, `${path}[${index}]`, inheritedIdentity));
+          }
+
+          visit(value, "$");
+          return found;
+        }
+
         function parseInputDocuments(text) {
           if (typeof text !== "string" || text.trim() === "") {
             return [];
@@ -1496,6 +1663,8 @@
           return {
             sourceName,
             sourcePath: options.sourcePath,
+            accessToken,
+            accountId,
             email,
             name,
             expiresAt,
@@ -1511,6 +1680,76 @@
             exported_at: normalizeTimestamp(now),
             proxies: [],
             accounts: converted.map((item) => item.sub2apiAccount),
+          };
+        }
+
+        function findRepairMatch(converted, target, fallbackIndex) {
+          const targetAccountId = normalizeIdentity(target.accountId);
+          const targetEmail = normalizeIdentity(target.email);
+
+          if (targetAccountId) {
+            const byAccountId = converted.find((item) => normalizeIdentity(item.accountId) === targetAccountId);
+            if (byAccountId) {
+              return byAccountId;
+            }
+          }
+
+          if (targetEmail) {
+            const byEmail = converted.find((item) => normalizeIdentity(item.email) === targetEmail);
+            if (byEmail) {
+              return byEmail;
+            }
+          }
+
+          if (converted.length === 1) {
+            return converted[0];
+          }
+
+          return converted[fallbackIndex];
+        }
+
+        function buildSecondVerifyDocument(converted, repairDocuments) {
+          const outputs = [];
+          const skipped = [];
+          const stats = { targets: 0, replaced: 0 };
+          let targetIndex = 0;
+
+          repairDocuments.forEach((documentItem) => {
+            const clonedValue = cloneJson(documentItem.value);
+            const targets = collectRefreshAccessTargets(clonedValue, documentItem.sourceName);
+
+            if (!targets.length) {
+              skipped.push({
+                sourceName: documentItem.sourceName,
+                path: "$",
+                reason: "未找到同时包含 refresh_token 和 access_token 的对象",
+              });
+            }
+
+            targets.forEach((target) => {
+              const match = findRepairMatch(converted, target, targetIndex);
+              stats.targets += 1;
+
+              if (match?.accessToken && replaceAccessToken(target.value, match.accessToken)) {
+                stats.replaced += 1;
+              } else {
+                skipped.push({
+                  sourceName: target.sourceName,
+                  path: target.path,
+                  reason: "未找到可匹配的 session access_token",
+                });
+              }
+
+              targetIndex += 1;
+            });
+
+            outputs.push(clonedValue);
+          });
+
+          return {
+            document: outputs.length === 1 ? outputs[0] : outputs,
+            skipped,
+            stats,
           };
         }
 
@@ -1536,6 +1775,10 @@
             return state.converted.length === 1
               ? state.converted[0].nineRouter
               : state.converted.map((item) => item.nineRouter);
+          }
+
+          if (state.format === "second-verify") {
+            return buildSecondVerifyDocument(state.converted, state.repairDocuments).document;
           }
 
           return buildSub2apiDocument(state.converted, now);
@@ -1585,30 +1828,60 @@
 
         function updateOutput() {
           const hasConverted = state.converted.length > 0;
+          const isSecondVerify = state.format === "second-verify";
           let outputText = "";
+          let outputStatusText = "暂无输出。";
+          let outputTone = state.skipped.length ? "error" : "";
+          let visibleSkipped = [...state.skipped];
 
-          if (hasConverted) {
+          elements.repairUpload.hidden = !isSecondVerify;
+
+          if (isSecondVerify) {
+            visibleSkipped = [...visibleSkipped, ...state.repairSkipped];
+            state.repairStats = { targets: 0, replaced: 0 };
+
+            if (!hasConverted) {
+              outputStatusText = "需要先输入 session。";
+              outputTone = "error";
+            } else if (!state.repairDocuments.length) {
+              outputStatusText = "需要上传带 refresh_token 的 JSON。";
+              outputTone = "error";
+            } else {
+              const repairResult = buildSecondVerifyDocument(state.converted, state.repairDocuments);
+              state.repairStats = repairResult.stats;
+              visibleSkipped = [...visibleSkipped, ...repairResult.skipped];
+
+              if (repairResult.stats.replaced > 0) {
+                outputText = JSON.stringify(repairResult.document, null, 2);
+                outputStatusText = `已修正 ${repairResult.stats.replaced} 个 access_token。`;
+                outputTone = "ok";
+              } else {
+                outputStatusText = "没有可修正的 access_token。";
+                outputTone = "error";
+              }
+            }
+          } else if (hasConverted) {
             outputText = JSON.stringify(buildOutputDocument(), null, 2);
+            outputStatusText = `已生成 ${state.converted.length} 个账号。`;
+            outputTone = "ok";
           }
 
+          state.visibleSkipped = visibleSkipped;
           state.outputText = outputText;
           elements.output.value = outputText;
           elements.copyOutput.disabled = !outputText;
           elements.downloadOutput.disabled = !outputText;
-          elements.statCount.textContent = String(state.converted.length);
-          elements.statErrors.textContent = String(state.skipped.length);
+          elements.statCount.textContent = String(isSecondVerify ? state.repairStats.replaced : state.converted.length);
+          elements.statErrors.textContent = String(visibleSkipped.length);
           elements.statFormat.textContent = OUTPUT_LABELS[state.format];
-          elements.outputSubtitle.textContent = `当前输出为 ${OUTPUT_LABELS[state.format]} 导入 JSON。`;
+          elements.outputSubtitle.textContent = isSecondVerify
+            ? "当前输出为修正 access_token 后的原 JSON。"
+            : `当前输出为 ${OUTPUT_LABELS[state.format]} 导入 JSON。`;
           elements.cpaNotice.style.display = state.format === "cpa" || state.format === "cockpit" ? "block" : "none";
 
           renderAccounts();
           renderIssues();
-
-          if (outputText) {
-            setStatus(elements.outputStatus, `已生成 ${state.converted.length} 个账号。`, "ok");
-          } else {
-            setStatus(elements.outputStatus, "暂无输出。", state.skipped.length ? "error" : "");
-          }
+          setStatus(elements.outputStatus, outputStatusText, outputTone);
         }
 
         function renderAccounts() {
@@ -1628,14 +1901,16 @@
         }
 
         function renderIssues() {
-          if (!state.skipped.length) {
+          const visibleSkipped = state.visibleSkipped.length ? state.visibleSkipped : state.skipped;
+
+          if (!visibleSkipped.length) {
             elements.issues.classList.remove("is-visible");
             elements.issues.textContent = "";
             return;
           }
 
           elements.issues.classList.add("is-visible");
-          elements.issues.innerHTML = state.skipped
+          elements.issues.innerHTML = visibleSkipped
             .map((item) => `<div>${escapeHtml(item.sourceName || "input")} ${escapeHtml(item.path || "")}: ${escapeHtml(item.reason)}</div>`)
             .join("");
         }
@@ -1677,7 +1952,8 @@
           }
 
           const first = state.converted[0];
-          const base = sanitizeFileToken(first?.email || first?.name || state.format);
+          const repairSource = state.repairDocuments[0]?.sourceName;
+          const base = sanitizeFileToken(state.format === "second-verify" ? repairSource : first?.email || first?.name || state.format);
           const fileName = `${base}.${state.format}.${getTimestampToken()}.json`;
           const blob = new Blob([state.outputText], { type: "application/json;charset=utf-8" });
           const url = URL.createObjectURL(blob);
@@ -1766,6 +2042,49 @@
           setStatus(elements.inputStatus, `读取 ${jsonFiles.length} 个文件，生成 ${converted.length} 个账号，跳过 ${convertSkipped.length} 项。`, converted.length ? "ok" : "error");
         }
 
+        async function readRepairFiles(files) {
+          const jsonFiles = Array.from(files).filter((file) => file.name.toLowerCase().endsWith(".json"));
+          if (!jsonFiles.length) {
+            setStatus(elements.repairStatus, "没有选择 JSON 文件。", "error");
+            return;
+          }
+
+          const documents = [];
+          const skipped = [];
+
+          for (const file of jsonFiles) {
+            const sourceName = file.webkitRelativePath || file.name;
+
+            try {
+              const text = await file.text();
+              const parsed = JSON.parse(text);
+              const targets = collectRefreshAccessTargets(parsed, sourceName);
+
+              if (!targets.length) {
+                skipped.push({
+                  sourceName,
+                  path: "$",
+                  reason: "未找到同时包含 refresh_token 和 access_token 的对象",
+                });
+                continue;
+              }
+
+              documents.push({ sourceName, value: parsed });
+            } catch (error) {
+              skipped.push({
+                sourceName,
+                path: "$",
+                reason: error instanceof Error ? error.message : "无法读取文件",
+              });
+            }
+          }
+
+          state.repairDocuments = documents;
+          state.repairSkipped = skipped;
+          updateOutput();
+          setStatus(elements.repairStatus, `读取 ${jsonFiles.length} 个文件，可修正 ${documents.length} 个，跳过 ${skipped.length} 个。`, documents.length ? "ok" : "error");
+        }
+
         elements.formatButtons.forEach((button) => {
           button.addEventListener("click", () => {
             state.format = button.dataset.format;
@@ -1780,14 +2099,27 @@
         elements.copyOutput.addEventListener("click", copyOutput);
         elements.downloadOutput.addEventListener("click", downloadOutput);
         elements.pickFiles.addEventListener("click", () => elements.fileInput.click());
+        elements.pickRepairFiles.addEventListener("click", () => elements.repairFileInput.click());
         elements.fileInput.addEventListener("change", (event) => {
           readFiles(event.target.files);
+          event.target.value = "";
+        });
+        elements.repairFileInput.addEventListener("change", (event) => {
+          readRepairFiles(event.target.files);
           event.target.value = "";
         });
 
         elements.clearInput.addEventListener("click", () => {
           elements.input.value = "";
           scheduleConvert();
+        });
+
+        elements.clearRepairFiles.addEventListener("click", () => {
+          state.repairDocuments = [];
+          state.repairSkipped = [];
+          state.repairStats = { targets: 0, replaced: 0 };
+          updateOutput();
+          setStatus(elements.repairStatus, "等待上传带 refresh_token 的 JSON。");
         });
 
         elements.loadExample.addEventListener("click", () => {

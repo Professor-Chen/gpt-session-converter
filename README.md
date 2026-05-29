@@ -16,6 +16,7 @@
 - `CPA`
 - `Cockpit`
 - `9router`
+- `二验json修正`
 
 ## 使用方式
 
@@ -24,6 +25,8 @@
 3. 复制页面显示的整段 JSON，粘贴到输入框；也可以点击「上传json文件」上传一个或多个 JSON 文件。
 4. 点击右侧格式按钮选择要导出的格式。
 5. 使用「复制输出」或「下载 JSON」保存转换结果。
+
+选择「二验json修正」时，需要先粘贴或上传 session，再额外上传一个带有 `refresh_token` 和 `access_token` 的 JSON 文件。页面会保留上传 JSON 的原结构，只把其中的 `access_token` 替换为 session 里的 access token。
 
 页面内也提供「展示示例结构」按钮，方便查看可解析的 JSON 结构。
 
@@ -56,6 +59,7 @@
 - `CPA`：生成 Codex CPA auth JSON，包含 `type: "codex"`、`access_token`、`session_token`、`id_token`、`email`、`account_id`、套餐和过期时间等字段。
 - `Cockpit`：生成 Cockpit Tools Codex JSON 导入可识别的扁平 token 格式，包含 `id_token`、`access_token`、`refresh_token`、`account_id`、`email`、`expired` 等字段；输入里有 `session_token` 时会一并保留。
 - `9router`：生成 9router Codex OAuth JSON，包含 `accessToken`、`refreshToken`、`expiresAt`、`providerSpecificData`、`provider`、`authType`、`priority`、`isActive`、`createdAt` 和 `updatedAt` 等字段。
+- `二验json修正`：导入 session 和带 `refresh_token` 的 JSON，按邮箱或账号 ID 匹配，匹配不到时按顺序配对；输出保持原 JSON 字段结构，只更新 `access_token`/`accessToken`。
 
 ChatGPT Web session 通常不包含 CPA OAuth 文件里常见的 `refresh_token`，因此 access token 过期后不能自动刷新。
 
